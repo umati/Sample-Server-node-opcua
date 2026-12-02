@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # yamllint disable-line
-      image: ghcr.io/super-linter/super-linter:slim-v9.0.0@sha256:7d0b4d3387deaac975e86e0787c7a05a25d530469b27d74c2b4599ab5800d9e4
+      image: ghcr.io/super-linter/super-linter:slim-latest@sha256:73906cb5874c9366479ffe7ebc500b6599446ea697dc093c14ba6bf1e7d1cb85
     env:
       RUN_LOCAL: true
       VALIDATE_ALL_CODEBASE: false
@@ -28,6 +28,7 @@ jobs:
       VALIDATE_GIT_COMMITLINT: false
       VALIDATE_BIOME_FORMAT: false
       VALIDATE_BIOME_LINT: false
+      VALIDATE_GITHUB_ACTIONS: false # Drop as soon as https://github.com/rhysd/actionlint/pull/743 is solved
       DEFAULT_BRANCH: origin/main
       FILTER_REGEX_EXCLUDE: .*models/.*|.*nodesets/.*
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
