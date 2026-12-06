@@ -14,263 +14,145 @@
 //   See the License for the specific language governing permissions and
 //   limitations under the License.
 
-import {
-  coerceLocalizedText,
-  DataType,
-  UAVariable,
-  UAObject,
-  AddressSpace,
-  UAObjectType,
-  setNamespaceMetaData,
-} from "node-opcua";
+import { AddressSpace, setNamespaceMetaData, UAObject, standardUnits } from "node-opcua";
 import { ServerRolePermissionGroup } from "../../permissiongroups";
-import { initializeFakeDataSource, variableGetter } from "./datasource";
+import {
+  createLifetimeCounter,
+  createMachineComponents,
+  createMachineIdentification,
+  createMachineryBuildingBlocks,
+  createMachineryEquipment,
+  createMonitoring,
+  createMachineryContext,
+  createNotifications,
+  createOperationCounter,
+  createProcessValue,
+  declareAddIn,
+  MachineryContext,
+  ProcessValueBundle,
+} from "../shared/machinery";
+import { ProcessValueSimulator } from "../shared/simulation";
+import { startMyMachineSimulation, SimulationHandle } from "./datasource";
+
+const degC = standardUnits.degree_celsius;
+const mbar = standardUnits.millibar;
+const seconds = standardUnits.second;
 
 export const createMyMachineLogic = async (
   addressSpace: AddressSpace,
 ): Promise<void> => {
-  const diIdx = addressSpace?.getNamespaceIndex(
-    "http://opcfoundation.org/UA/DI/",
-  );
-  // Add a machine manually:
-  const machineryIdx = addressSpace?.getNamespaceIndex(
-    "http://opcfoundation.org/UA/Machinery/",
-  );
-  const machinesFolder = addressSpace?.findNode(
-    `ns=${machineryIdx};i=1001`,
+  const ctx = createMachineryContext(addressSpace, "http://mynewmachinenamespace/UA");
+  ctx.namespace.setDefaultRolePermissions(ServerRolePermissionGroup.DEFAULT);
+  setNamespaceMetaData(ctx.namespace);
+
+  const machinesFolder = addressSpace.findNode(
+    `ns=${ctx.machineryIdx};i=1001`,
   ) as UAObject;
-  const namespace = addressSpace?.registerNamespace(
-    "http://mynewmachinenamespace/UA",
-  );
-  namespace.setDefaultRolePermissions(ServerRolePermissionGroup.DEFAULT);
-  setNamespaceMetaData(namespace);
-  const myMachine = namespace?.addObject({
+
+  const myMachine = ctx.namespace.addObject({
     browseName: "MyMachine",
-    nodeId: `ns=${namespace.index};s=MyMachine`,
+    nodeId: `ns=${ctx.namespace.index};s=MyMachine`,
     organizedBy: machinesFolder,
   });
-  const machineryIdentificationType = addressSpace?.findNode(
-    `ns=${machineryIdx};i=1012`,
-  ) as UAObjectType;
-  const myMachineIdentification = machineryIdentificationType?.instantiate({
-    browseName: {
-      name: "Identification",
-      namespaceIndex: diIdx,
-    },
-    namespace: namespace,
-    optionals: ["Model"], // array of string
-  });
-  myMachineIdentification.addReference({
-    referenceType: "HasAddIn",
-    nodeId: myMachine,
-    isForward: false,
-  });
-  const manufacturer = myMachineIdentification?.getChildByName(
-    "Manufacturer",
-  ) as UAVariable;
-  manufacturer?.setValueFromSource({
-    dataType: DataType.LocalizedText,
-    value: coerceLocalizedText("Andreas Heine"),
-  });
-  const model = myMachineIdentification?.getChildByName("Model") as UAVariable;
-  model?.setValueFromSource({
-    dataType: DataType.LocalizedText,
-    value: coerceLocalizedText("Model-123"),
-  });
-  const uri = myMachineIdentification?.getChildByName(
-    "ProductInstanceUri",
-  ) as UAVariable;
-  uri?.setValueFromSource({
-    dataType: DataType.String,
-    value: "ProductInstanceUri-123",
-  });
-  const serial = myMachineIdentification?.getChildByName(
-    "SerialNumber",
-  ) as UAVariable;
-  serial?.setValueFromSource({
-    dataType: DataType.String,
-    value: "SerialNumber-123",
-  });
-  const machineComponentsType = addressSpace?.findNode(
-    `ns=${machineryIdx};i=1006`,
-  ) as UAObjectType;
-  const myMachineComponents = machineComponentsType?.instantiate({
-    browseName: {
-      name: "Components",
-      namespaceIndex: machineryIdx,
-    },
-    namespace: namespace,
-  });
-  myMachineComponents.addReference({
-    referenceType: "HasAddIn",
-    nodeId: myMachine,
-    isForward: false,
+
+  createMachineIdentification(ctx, myMachine, {
+    manufacturer: "Andreas Heine",
+    model: "Model-123",
+    serialNumber: "SerialNumber-123",
+    productInstanceUri: "urn:mynewmachinenamespace:MyMachine:123",
+    deviceRevision: "1.2",
+    hardwareRevision: "HW-3",
+    softwareRevision: "SW-1.2.0",
+    location: "Hall 2 / Line 3",
+    yearOfConstruction: 2023,
+    initialOperationDate: new Date("2023-05-04T00:00:00Z"),
   });
 
-  // ItemState + OperationMode
-
-  const machineryBuildingBlocks = namespace.addObject({
-    browseName: {
-      name: "MachineryBuildingBlocks",
-      namespaceIndex: machineryIdx,
-    },
-    typeDefinition: "FolderType",
-    componentOf: myMachine,
-  });
-
-  const myItemState = (
-    addressSpace!.findNode(`ns=${machineryIdx};i=1002`) as UAObjectType
-  ).instantiate({
-    browseName: {
-      name: "MachineryItemState",
-      namespaceIndex: machineryIdx,
-    },
-    namespace: namespace,
-  });
-  myItemState.addReference({
-    referenceType: "HasAddIn",
-    nodeId: machineryBuildingBlocks,
-    isForward: false,
-  });
-  const myItemStateCurrentState = myItemState.getChildByName(
-    "CurrentState",
-  ) as UAVariable;
-  myItemStateCurrentState?.setValueFromSource({
-    dataType: DataType.LocalizedText,
-    value: coerceLocalizedText("Executing"),
-  });
-
-  const myOperationMode = (
-    addressSpace!.findNode(`ns=${machineryIdx};i=1008`) as UAObjectType
-  ).instantiate({
-    browseName: {
-      name: "MachineryOperationMode",
-      namespaceIndex: machineryIdx,
-    },
-    namespace: namespace,
-  });
-  myOperationMode.addReference({
-    referenceType: "HasAddIn",
-    nodeId: machineryBuildingBlocks,
-    isForward: false,
-  });
-  const myOperationModeCurrentState = myOperationMode.getChildByName(
-    "CurrentState",
-  ) as UAVariable;
-  myOperationModeCurrentState?.setValueFromSource({
-    dataType: DataType.LocalizedText,
-    value: coerceLocalizedText("Setup"),
-  });
-
-  initializeFakeDataSource(addressSpace);
-
-  // ProcessValues
-
-  const processValuesIdx = addressSpace!.getNamespaceIndex(
-    "http://opcfoundation.org/UA/Machinery/ProcessValues/",
-  );
-  const processValuesType = addressSpace!.findNode(
-    `ns=${processValuesIdx};i=1003`,
-  ) as UAObjectType;
-  const monitoringObject = namespace!.addObject({
-    browseName: "Monitoring",
-    nodeId: `ns=${namespace.index};s=Monitoring`,
-    componentOf: myMachine,
-  });
-
-  const temperature = processValuesType.instantiate({
-    browseName: {
-      name: "Temperature",
-      namespaceIndex: processValuesIdx,
-    },
-    namespace: namespace,
-  });
-  temperature.addReference({
-    referenceType: "Organizes",
-    nodeId: monitoringObject,
-    isForward: false,
-  });
-  const temperaturTag = temperature.getChildByName("SignalTag") as UAVariable;
-  temperaturTag?.setValueFromSource({
-    dataType: DataType.String,
-    value: "Temperature-Tag-123",
-  });
-  const temperatureAnalogSignal = temperature.getChildByName(
-    "AnalogSignal",
-  ) as UAVariable;
-  temperatureAnalogSignal.bindVariable(
+  createMachineComponents(ctx, myMachine, [
     {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
+      browseName: "Spindle",
+      manufacturer: "Andreas Heine",
+      serialNumber: "SP-2023-0001",
+      deviceRevision: "2.1",
     },
-    true,
-  );
-  const temperatureAnalogSignalEURange = temperatureAnalogSignal.getChildByName(
-    "EURange",
-  ) as UAVariable;
-  temperatureAnalogSignalEURange.bindVariable(
     {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
+      browseName: "CoolingUnit",
+      manufacturer: "Andreas Heine",
+      serialNumber: "CU-2023-0042",
+      deviceRevision: "1.0",
     },
-    true,
-  );
-  const temperatureAnalogSignalEngineeringUnits =
-    temperatureAnalogSignal.getChildByName("EngineeringUnits") as UAVariable;
-  temperatureAnalogSignalEngineeringUnits.bindVariable(
-    {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
-    },
-    true,
-  );
+  ]);
 
-  const pressure = processValuesType.instantiate({
-    browseName: {
-      name: "Pressure",
-      namespaceIndex: processValuesIdx,
-    },
-    namespace: namespace,
-  });
-  pressure.addReference({
-    referenceType: "Organizes",
-    nodeId: monitoringObject,
-    isForward: false,
-  });
-  const pressureTag = pressure.getChildByName("SignalTag") as UAVariable;
-  pressureTag?.setValueFromSource({
-    dataType: DataType.String,
-    value: "Pressure-Tag-123",
-  });
-  const pressureAnalogSignal = pressure.getChildByName(
-    "AnalogSignal",
-  ) as UAVariable;
-  pressureAnalogSignal.bindVariable(
-    {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
-    },
-    true,
-  );
-  const pressureAnalogSignalEURange = pressureAnalogSignal.getChildByName(
-    "EURange",
-  ) as UAVariable;
-  pressureAnalogSignalEURange.bindVariable(
-    {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
-    },
-    true,
-  );
-  const pressureAnalogSignalEngineeringUnits =
-    pressureAnalogSignal.getChildByName("EngineeringUnits") as UAVariable;
-  pressureAnalogSignalEngineeringUnits.bindVariable(
-    {
-      timestamped_get: variableGetter,
-      // timestamped_set: variableSetter
-    },
-    true,
-  );
+  const machineryBuildingBlocks = createMachineryBuildingBlocks(ctx, myMachine);
 
-  // instantiate components here -> organizedBy: myMachineComponents
-};
+  const operationCounter = createOperationCounter(ctx, myMachine);
+  const lifetimeCounters = createLifetimeCounter(ctx, myMachine, {
+    browseName: "OperatingTime",
+    unit: seconds,
+    startValue: 0,
+    limitValue: 24 * 60 * 60 * 1000,
+  });
+  createMachineryEquipment(ctx, myMachine);
+
+  const monitoring = createMonitoring(ctx, myMachine, machineryBuildingBlocks);
+
+  const notifications = createNotifications(ctx, myMachine);
+
+  // Figure 12 of the whitepaper: the AddIns that are not directly deployed on the
+  // machine are reachable through the MachineryBuildingBlocks folder as well
+  declareAddIn(machineryBuildingBlocks, lifetimeCounters);
+
+  const processValues = createProcessValues(ctx, monitoring);
+
+  startMyMachineSimulation({
+    ctx,
+    monitoring,
+    notifications,
+    operationCounter,
+    lifetimeCounters,
+    processValues,
+  });
+}
+
+function createProcessValues(
+  ctx: MachineryContext,
+  monitoring: ReturnType<typeof createMonitoring>,
+): ProcessValueBundle[] {
+  const temperature = createProcessValue(ctx, monitoring.process, {
+    browseName: "Temperature",
+    description: "Spindle bearing temperature",
+    engineeringUnit: degC,
+    euRange: { low: -20, high: 120 },
+    limits: { lowLowLimit: 10, lowLimit: 15, highLimit: 65, highHighLimit: 90 },
+    deviation: { lowLowDeviation: 15, lowDeviation: 8, highDeviation: 8, highHighDeviation: 15 },
+    setpoint: 42,
+    simulator: new ProcessValueSimulator({
+      min: -20,
+      max: 120,
+      nominal: 42,
+      initialValue: 40,
+      noise: 0.6,
+      convergence: 0.25,
+    }),
+  });
+
+  const pressure = createProcessValue(ctx, monitoring.process, {
+    browseName: "Pressure",
+    description: "Cooling circuit pressure",
+    engineeringUnit: mbar,
+    euRange: { low: 0, high: 2000 },
+    limits: { lowLowLimit: 400, lowLimit: 600, highLimit: 1500, highHighLimit: 1800 },
+    deviation: { lowLowDeviation: 300, lowDeviation: 150, highDeviation: 150, highHighDeviation: 300 },
+    setpoint: 1013,
+    simulator: new ProcessValueSimulator({
+      min: 0,
+      max: 2000,
+      nominal: 1013,
+      initialValue: 1013,
+      noise: 12,
+      convergence: 0.3,
+    }),
+  });
+
+  return [temperature, pressure];
+}

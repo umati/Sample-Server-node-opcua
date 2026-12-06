@@ -39,29 +39,37 @@ import {
   coerceLocalizedText,
   coerceDateTime,
   ExtensionObject,
+  NodeId,
 } from "node-opcua";
 import { ServerRolePermissionGroup } from "../../permissiongroups";
 import { green, yellow } from "../../utils/log";
+import {
+  createControledMachineLogic,
+} from "./monitoring";
+import { createMachineryContext } from "../shared/machinery";
 import { ISA95JobOrderDataType } from "./interfaces";
 import { ISA95_Method_ReturnCode, JobState } from "./enums";
 import { Job } from "./job";
+import { startDemoJobCycle } from "./demojobs";
+import {
+  JobResponseStore,
+  maxManagedJobOrders,
+  pruneFinishedJobOrders,
+} from "./jobresponses";
 
 export const createJobContolLogic = async (
   addressSpace: AddressSpace,
 ): Promise<void> => {
-  const diIdx = addressSpace?.getNamespaceIndex(
-    "http://opcfoundation.org/UA/DI/",
+  const ctx = createMachineryContext(
+    addressSpace,
+    "http://MyControledMachine-Namespace/UA",
   );
-  const machineryIdx = addressSpace?.getNamespaceIndex(
-    "http://opcfoundation.org/UA/Machinery/",
-  );
+  const machineryIdx = ctx.machineryIdx;
   const machinesFolder = addressSpace?.findNode(
     `ns=${machineryIdx};i=1001`,
   ) as UAObject;
 
-  const namespace = addressSpace?.registerNamespace(
-    "http://MyControledMachine-Namespace/UA",
-  );
+  const namespace = ctx.namespace;
   namespace.setDefaultRolePermissions(ServerRolePermissionGroup.DEFAULT);
   setNamespaceMetaData(namespace);
 
@@ -80,43 +88,7 @@ export const createJobContolLogic = async (
     componentOf: controledMachine,
   });
 
-  const machineryIdentificationType = addressSpace?.findNode(
-    `ns=${machineryIdx};i=1012`,
-  ) as UAObjectType;
-  const myMachineIdentification = machineryIdentificationType?.instantiate({
-    browseName: {
-      name: "Identification",
-      namespaceIndex: diIdx,
-    },
-    namespace: namespace,
-    optionals: [], // array of string
-  });
-  myMachineIdentification.addReference({
-    referenceType: "HasAddIn",
-    nodeId: controledMachine,
-    isForward: false,
-  });
-  const manufacturer = myMachineIdentification?.getChildByName(
-    "Manufacturer",
-  ) as UAVariable;
-  manufacturer?.setValueFromSource({
-    dataType: DataType.LocalizedText,
-    value: coerceLocalizedText("Andreas Heine"),
-  });
-  const uri = myMachineIdentification?.getChildByName(
-    "ProductInstanceUri",
-  ) as UAVariable;
-  uri?.setValueFromSource({
-    dataType: DataType.String,
-    value: "ProductInstanceUri-123",
-  });
-  const serial = myMachineIdentification?.getChildByName(
-    "SerialNumber",
-  ) as UAVariable;
-  serial?.setValueFromSource({
-    dataType: DataType.String,
-    value: "SerialNumber-123",
-  });
+  const controledMachineLogic = createControledMachineLogic(ctx, controledMachine, machineryBuildingBlocks);
 
   const jobIdx = addressSpace?.getNamespaceIndex(
     "http://opcfoundation.org/UA/Machinery/Jobs/",
@@ -181,12 +153,32 @@ export const createJobContolLogic = async (
     "JobOrderResults",
   ) as UAObject;
 
+  // MaxDownloadableJobOrders restricts the length of JobOrderList, and with it the length
+  // of JobOrderResponseList. Max UInt16 would mean "no limit"; the server manages 100.
   const maxDownloadableJobOrders = JobOrderControl.getPropertyByName(
     "MaxDownloadableJobOrders",
   );
   maxDownloadableJobOrders?.setValueFromSource({
-    value: 2 ** 16 - 1,
+    value: maxManagedJobOrders,
     dataType: DataType.UInt16,
+  });
+
+  const jobResponses = new JobResponseStore({
+    addressSpace,
+    jobResponseDataType: ISA95JobResponseDataType,
+    stateDataType: ISA95StateDataType,
+  });
+
+  // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.2.7.1 Table 50:
+  // JobOrderResponseList is an optional ISA95JobResponseDataType[] of JobOrderResults
+  const JobOrderResponseList = namespace.addVariable({
+    browseName: "JobOrderResponseList",
+    componentOf: JobOrderResults,
+    typeDefinition: "BaseDataVariableType",
+    dataType: DataType.ExtensionObject,
+    valueRank: 1,
+    // read-only list, as the spec describes it (AccessLevel.CurrentRead)
+    accessLevel: 1,
   });
 
   const ISA95JobOrderStatusEventType = addressSpace!.findNode(
@@ -228,36 +220,9 @@ export const createJobContolLogic = async (
           ),
           dataType: DataType.ExtensionObject,
         }),
-        jobResponse: new Variant({
-          value: addressSpace.constructExtensionObject(
-            ISA95JobResponseDataType,
-            {
-              // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.5
-              JobResponseID: `${randomUUID()}`,
-              Description: coerceLocalizedText(null),
-              JobOrderID: job.jobOrder.jobOrderID,
-              StartTime: coerceDateTime(job.startTime),
-              EndTime: coerceDateTime(job.endTime),
-              JobState: [
-                addressSpace.constructExtensionObject(ISA95StateDataType, {
-                  // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.2
-                  BrowsePath: null,
-                  StateText: new LocalizedText({
-                    locale: "en-EN",
-                    text: job.state,
-                  }),
-                  StateNumber: job.stateNumber,
-                }),
-              ], // ISA95StateDataType[]
-              JobResponseData: [], // ISA95ParameterDataType[]
-              PersonnelActuals: [], // ISA95PersonnelDataType[]
-              EquipmentActuals: [], // ISA95EquipmentDataType[]
-              PhysicalAssetActuals: [], // ISA95PhysicalAssetDataType[]
-              MaterialActuals: [], // ISA95MaterialDataType[]
-            },
-          ),
-          dataType: DataType.ExtensionObject,
-        }),
+        // OPC 10031-4 6.2.7.1: the JobResponse of the Event shall be identical to the
+        // entry JobOrderResponseList has for this job order
+        jobResponse: jobResponses.jobResponseVariant(job),
         jobState: new Variant({
           value: [
             addressSpace.constructExtensionObject(ISA95StateDataType, {
@@ -280,19 +245,44 @@ export const createJobContolLogic = async (
     "WorkMaster",
   ) as UAVariable;
 
+  // https://reference.opcfoundation.org/Machinery/Jobs/v100/docs/9.4
+  // JobOrderControl inherits FiniteStateMachineType only to describe the states the job
+  // orders in JobOrderList can be in. Its mandatory CurrentState shall always return a BAD
+  // StatusCode: the object itself never runs a state, the state of each job order is part of
+  // JobOrderList (ISA95JobOrderAndStateDataType).
   const JobOrderControlCurrentState = JobOrderControl.getComponentByName(
     "CurrentState",
   ) as UAVariable;
-  JobOrderControlCurrentState.setValueFromSource({
-    value: coerceLocalizedText(JobState.Running),
-    dataType: DataType.LocalizedText,
-  });
+  JobOrderControlCurrentState.setValueFromSource(
+    { dataType: DataType.LocalizedText, value: null },
+    StatusCodes.BadStateNotActive,
+  );
   const JobOrderControlCurrentStateId =
     JobOrderControlCurrentState.getPropertyByName("Id") as UAVariable;
-  JobOrderControlCurrentStateId.setValueFromSource({
-    value: coerceNodeId(`ns=${ISA95Idx};i=5037`),
-    dataType: DataType.NodeId,
-  });
+  JobOrderControlCurrentStateId.setValueFromSource(
+    { dataType: DataType.NodeId, value: NodeId.nullNodeId },
+    StatusCodes.BadStateNotActive,
+  );
+
+  /**
+   * The state the machine has to follow: the running/pending job order if there is one,
+   * otherwise the state of the last job order, otherwise no job order at all.
+   */
+  function currentJobOrderState(): JobState | null {
+    const jobs = getJobList();
+    const active = jobs.find((job) =>
+      [JobState.Running, JobState.AllowedToStart, JobState.Interrupted].includes(job.state),
+    );
+    if (active) {
+      return active.state;
+    }
+    const last = jobs[jobs.length - 1];
+    return last ? last.state : null;
+  }
+
+  function syncMachineToJobOrderControl(): void {
+    controledMachineLogic.onJobOrderStateChanged(currentJobOrderState());
+  }
 
   const JobOrderMap = new Map<string, Job>();
 
@@ -471,6 +461,14 @@ export const createJobContolLogic = async (
       );
       return ISA95_Method_ReturnCode.UnableToAcceptJobOrder;
     }
+    // MaxDownloadableJobOrders restricts how many job orders are managed at the same time
+    pruneFinishedJobOrders(JobOrderMap, clearJobOrder);
+    if (JobOrderMap.size >= maxManagedJobOrders) {
+      yellow(
+        `JobOrderControl(MyControledMachine): MaxDownloadableJobOrders=${maxManagedJobOrders} reached`,
+      );
+      return ISA95_Method_ReturnCode.UnableToAcceptJobOrder;
+    }
     assert(JobOrder.jobOrderID !== "");
     assert(JobOrder.jobOrderID !== undefined);
     assert(JobOrder.jobOrderID !== null);
@@ -479,6 +477,7 @@ export const createJobContolLogic = async (
     job.on("changed", (job: Job) => {
       updateJobOrderList();
       emitISA95JobOrderStatusEvent(job);
+      syncMachineToJobOrderControl();
     });
     JobOrderMap.set(JobOrder.jobOrderID, job);
     updateJobOrderList();
@@ -496,7 +495,10 @@ export const createJobContolLogic = async (
       return ISA95_Method_ReturnCode.UnknownJobOrderId;
     }
     JobOrderMap.delete(JobOrderId);
+    // a job order removed from JobOrderList is removed from JobOrderResponseList as well
+    jobResponses.forget(JobOrderId);
     updateJobOrderList();
+    syncMachineToJobOrderControl();
     return ISA95_Method_ReturnCode.NoError;
   }
 
@@ -535,18 +537,25 @@ export const createJobContolLogic = async (
     });
   }, 1 * 1000);
 
-  // JobOrderList
-  let jobs: ExtensionObject[];
+  // JobOrderList and JobOrderResponseList
+  let jobs: ExtensionObject[] = [];
+  let responses: ExtensionObject[] = [];
 
   function updateJobOrderList() {
     green(`JobOrderControl(MyControledMachine): Updating JobOrderList`);
     const list = getJobList();
+    // https://reference.opcfoundation.org/Machinery/Jobs/v100/docs/9.4: if there are no
+    // job orders available from the server, JobOrderList may be null
     jobs = list.map((job) => {
       return addressSpace.constructExtensionObject(
         ISA95JobOrderAndStateDataType,
         job.getJobOrderAndState(),
       );
     });
+    // OPC 10031-4 6.2.7.1: one entry per job order that is not AllowedToStart or
+    // NotAllowedToStart; derived from the same job orders, so the states of both lists
+    // match and a cleared job order disappears from both
+    responses = jobResponses.jobResponseList(list);
   }
 
   const JobOrderList = JobOrderControl.getComponentByName(
@@ -556,7 +565,19 @@ export const createJobContolLogic = async (
     {
       get: function (this: UAVariable): Variant {
         return new Variant({
-          value: jobs,
+          value: jobs.length === 0 ? null : jobs,
+          dataType: DataType.ExtensionObject,
+        });
+      },
+    },
+    true,
+  );
+
+  JobOrderResponseList.bindVariable(
+    {
+      get: function (this: UAVariable): Variant {
+        return new Variant({
+          value: responses.length === 0 ? null : responses,
           dataType: DataType.ExtensionObject,
         });
       },
@@ -1122,36 +1143,27 @@ export const createJobContolLogic = async (
         */
     try {
       const JobOrderId = inputArguments[0].value;
-      let rc = ISA95_Method_ReturnCode.NoError;
-      if (JobOrderMap.has(JobOrderId) === false) {
+      const job = JobOrderMap.get(JobOrderId);
+      if (job === undefined) {
         yellow(
           `JobOrderControl(MyControledMachine): Unknown JobOrderId='${JobOrderId}'`,
         );
-        rc = ISA95_Method_ReturnCode.UnknownJobOrderId;
         callback(null, {
-          // statusCode?: StatusCode;
           statusCode: StatusCodes.Good,
-          // inputArgumentResults?: StatusCode[] | null;
-          // inputArgumentDiagnosticInfos?: (DiagnosticInfo | null)[] | null;
-          // outputArguments?: (VariantLike | null)[] | null;
           outputArguments: [
             new Variant({
-              value: addressSpace.constructExtensionObject(
-                ISA95JobResponseDataType,
-                {},
-              ),
+              // no job order: no JobResponse is provided
+              value: null,
               dataType: DataType.ExtensionObject,
             }),
             new Variant({
-              value: rc,
+              value: ISA95_Method_ReturnCode.UnknownJobOrderId,
               dataType: DataType.UInt64,
             }),
           ],
         } as CallMethodResultOptions);
+        return;
       }
-
-      const job = JobOrderMap.get(JobOrderId);
-
       callback(null, {
         // statusCode?: StatusCode;
         statusCode: StatusCodes.Good,
@@ -1159,38 +1171,10 @@ export const createJobContolLogic = async (
         // inputArgumentDiagnosticInfos?: (DiagnosticInfo | null)[] | null;
         // outputArguments?: (VariantLike | null)[] | null;
         outputArguments: [
+          // identical to the entry JobOrderResponseList holds for this job order
+          jobResponses.jobResponseVariant(job),
           new Variant({
-            value: addressSpace.constructExtensionObject(
-              ISA95JobResponseDataType,
-              {
-                // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.5
-                JobResponseID: `${randomUUID()}`,
-                Description: coerceLocalizedText(null),
-                JobOrderID: JobOrderId,
-                StartTime: coerceDateTime(job!.startTime),
-                EndTime: coerceDateTime(job!.endTime),
-                JobState: [
-                  addressSpace.constructExtensionObject(ISA95StateDataType, {
-                    // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.2
-                    BrowsePath: null,
-                    StateText: new LocalizedText({
-                      locale: "en-EN",
-                      text: job!.state,
-                    }),
-                    StateNumber: job!.stateNumber,
-                  }),
-                ], // ISA95StateDataType[]
-                JobResponseData: [], // ISA95ParameterDataType[]
-                PersonnelActuals: [], // ISA95PersonnelDataType[]
-                EquipmentActuals: [], // ISA95EquipmentDataType[]
-                PhysicalAssetActuals: [], // ISA95PhysicalAssetDataType[]
-                MaterialActuals: [], // ISA95MaterialDataType[]
-              },
-            ),
-            dataType: DataType.ExtensionObject,
-          }),
-          new Variant({
-            value: rc,
+            value: ISA95_Method_ReturnCode.NoError,
             dataType: DataType.UInt64,
           }),
         ],
@@ -1226,60 +1210,44 @@ export const createJobContolLogic = async (
             ); 
         */
     try {
-      // TODO !!!
-      // const states: Variant[] = []
-      // const JobOrderStates = inputArguments[0].value // might be an array
-      // JobOrderStates.forEach((JobOrderState: any) => {
-      //   getJobList().forEach((job: Job) => {
-      //     if (job.state === JobOrderState.StateText) {
-      //       states.push(
-      //         new Variant({
-      //           value: addressSpace.constructExtensionObject(
-      //             ISA95JobResponseDataType,
-      //             {
-      //               // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.5
-      //               ID: `${randomUUID()}`,
-      //               Description: coerceLocalizedText(null),
-      //               JobOrderID: job.jobOrder.jobOrderID,
-      //               StartTime: coerceDateTime(job!.startTime),
-      //               EndTime: coerceDateTime(job!.endTime),
-      //               JobState: [
-      //                 addressSpace.constructExtensionObject(ISA95StateDataType, {
-      //                   // https://reference.opcfoundation.org/ISA95JOBCONTROL/v200/docs/6.3.2
-      //                   BrowsePath: null,
-      //                   StateText: new LocalizedText({
-      //                     locale: "en-EN",
-      //                     text: job!.state,
-      //                   }),
-      //                   StateNumber: job!.stateNumber,
-      //                 }),
-      //               ], // ISA95StateDataType[]
-      //               JobResponseData: [], // ISA95ParameterDataType[]
-      //               PersonnelActuals: [], // ISA95PersonnelDataType[]
-      //               EquipmentActuals: [], // ISA95EquipmentDataType[]
-      //               PhysicalAssetActuals: [], // ISA95PhysicalAssetDataType[]
-      //               MaterialActuals: [], // ISA95MaterialDataType[]
-      //             },
-      //           ),
-      //           dataType: DataType.ExtensionObject,
-      //         }),
-      //       )
-      //     }
-      //   })
-      // })
+      // [in] ISA95StateDataType[] JobOrderState - the first entry is the top level state
+      // (BrowsePath null), additional entries are substates in undefined order.
+      // node-opcua decodes the fields as camelCase, the spec names them PascalCase
+      const requested = inputArguments[0].value as unknown as {
+        stateText?: LocalizedText | null;
+        StateText?: LocalizedText | null;
+      }[];
+      const topLevelState =
+        requested?.[0]?.stateText?.text ?? requested?.[0]?.StateText?.text;
+
+      // OPC 10031-4 6.2.7.1: only job orders that have at least started are answered,
+      // and the responses are the same objects JobOrderResponseList holds
+      const responses = getJobList().filter(
+        (job: Job) =>
+          job.state !== JobState.AllowedToStart &&
+          job.state !== JobState.NotAllowedToStart &&
+          (topLevelState === undefined || job.state === topLevelState),
+      );
+
       callback(null, {
         // statusCode?: StatusCode;
-        statusCode: StatusCodes.BadNotImplemented,
+        statusCode: StatusCodes.Good,
         // inputArgumentResults?: StatusCode[] | null;
         // inputArgumentDiagnosticInfos?: (DiagnosticInfo | null)[] | null;
         // outputArguments?: (VariantLike | null)[] | null;
-        // outputArguments: [
-        //   states,
-        //   new Variant({
-        //     value: ISA95_Method_ReturnCode.NoError,
-        //     dataType: DataType.UInt64,
-        //   }),
-        // ]
+        outputArguments: [
+          new Variant({
+            value: responses.length === 0 ? null : responses.map((job) => jobResponses.jobResponse(job)),
+            dataType: DataType.ExtensionObject,
+          }),
+          new Variant({
+            value:
+              responses.length === 0
+                ? ISA95_Method_ReturnCode.InvalidJobOrderStatus
+                : ISA95_Method_ReturnCode.NoError,
+            dataType: DataType.UInt64,
+          }),
+        ],
       } as CallMethodResultOptions);
     } catch (error) {
       console.log(error);
@@ -1345,5 +1313,16 @@ export const createJobContolLogic = async (
   WorkMaster.setValueFromSource({
     value: [wmObj1, wmObj2],
     dataType: DataType.ExtensionObject,
+  });
+
+  // A showcase job order keeps the machine moving: without a client driving the
+  // JobOrderControl methods the machine would never leave NotExecuting/Setup, and
+  // Notifications/LastMessage would never change either.
+  // at startup there is no job order on the machine: no active state
+  syncMachineToJobOrderControl();
+  startDemoJobCycle({
+    storeJobOrder,
+    clearJobOrder,
+    jobOrders: JobOrderMap,
   });
 };
