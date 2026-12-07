@@ -40,9 +40,10 @@ import {
   coerceDateTime,
   ExtensionObject,
   NodeId,
+  EventNotifierFlags,
 } from "node-opcua";
 import { ServerRolePermissionGroup } from "../../permissiongroups";
-import { green, yellow } from "../../utils/log";
+import { green, red, yellow } from "../../utils/log";
 import {
   createControledMachineLogic,
 } from "./monitoring";
@@ -198,6 +199,9 @@ export const createJobContolLogic = async (
     isForward: false,
   } as AddReferenceOpts);
 
+  // JobOrderResults is the event source: clients subscribe to it with an event filter
+  JobOrderResults.setEventNotifier(EventNotifierFlags.SubscribeToEvents);
+
   const severObject = addressSpace.findNode(coerceNodeId(`ns=0;i=2253`))!;
 
   severObject.addReference({
@@ -208,9 +212,10 @@ export const createJobContolLogic = async (
 
   function emitISA95JobOrderStatusEvent(job: Job): void {
     green(
-      `JobOrderControl(MyControledMachine): raise ISA95JobOrderStatusEvent for JobOrderId='${job.jobOrder.jobOrderID}' JobState='${job.state}'`,
+      `JobOrderResults(MyControledMachine): raise ${MyControledMachineJobOrderResultStatusEventType.nodeId.toString()} (${MyControledMachineJobOrderResultStatusEventType.browseName.toString()}) SourceNode=${JobOrderResults.nodeId.toString()} for JobOrderId='${job.jobOrder.jobOrderID}' JobState='${job.state}'`,
     );
-    JobOrderResults.raiseEvent(
+    try {
+      JobOrderResults.raiseEvent(
       MyControledMachineJobOrderResultStatusEventType,
       {
         jobOrder: new Variant({
@@ -238,7 +243,12 @@ export const createJobContolLogic = async (
           dataType: DataType.ExtensionObject,
         }),
       },
-    );
+      );
+    } catch (err) {
+      red(
+        `JobOrderResults(MyControledMachine): raising the event for JobOrderId='${job.jobOrder.jobOrderID}' failed: ${(err as Error).stack ?? err}`,
+      );
+    }
   }
 
   const WorkMaster = JobOrderControl.getComponentByName(
