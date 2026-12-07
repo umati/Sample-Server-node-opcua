@@ -37,7 +37,7 @@
     "node-opcua-pubsub-server": "^0.19.2",
     "node-opcua-server-discovery": "2.191.0",
     "yargs": "18.2.0",
-    "@noble/hashes": "2.4.0"
+    "@noble/hashes": "2.5.0"
   },
   "devDependencies": {
     "@eslint/compat": "2.1.1",
