@@ -317,6 +317,27 @@ function createStateMachine(
   ) as unknown as UAObject & PromotedStateMachine;
   // the state machines live in Monitoring/Status but are AddIns of the machine item
   declareAddIn(host, object);
+  return promoteStateMachine(object, stateNames, ctx);
+}
+
+/**
+ * Turns a `MachineryItemState_StateMachineType` instance that a companion node set already
+ * declared into a node-opcua state machine. Companion specifications such as OPC 40740 ship
+ * their own item state placeholder inside `MachineryBuildingBlocks`, so the placeholder is
+ * promoted instead of another building block being created next to it.
+ */
+export function promoteItemState(ctx: MachineryContext, object: UAObject): StateMachine {
+  const promoted = promoteToStateMachine(object) as unknown as UAObject & PromotedStateMachine;
+  // the companion node set already declares the placeholder as an AddIn of its host, so no
+  // HasAddIn reference is added here
+  return promoteStateMachine(promoted, ["NotAvailable", "OutOfService", "NotExecuting", "Executing"], ctx);
+}
+
+function promoteStateMachine(
+  object: UAObject & PromotedStateMachine,
+  stateNames: string[],
+  ctx: MachineryContext,
+): StateMachine {
   const states = new Map<string, NodeId>();
   object.getStates().forEach((state) => {
     states.set(state.browseName.name ?? "", state.nodeId);

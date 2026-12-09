@@ -38,6 +38,7 @@ import { createbrownfieldMTLogic } from "./machines/machinetool/brownfieldmachin
 import { createLaserSystemLogic } from "./machines/LaserSystem/LaserSystem";
 import { createUGGgrindingMachineLogic } from "./machines/machinetool/UGGgrindingmachine";
 import { createMetalFormingMTLogic } from "./machines/MetalForming/MetalFormingMachine";
+import { createPAEFSLogic } from "./machines/PAEFS/paefs";
 import { createJobContolLogic } from "./machines/MyControledMachine/jobcontrol";
 import { createMachineToolEnergyLogic } from "./machines/machinetool/machinetool-energy";
 
@@ -68,6 +69,7 @@ export const createAddressSpace = async (
         createLaserSystemLogic(addressSpace),
         createUGGgrindingMachineLogic(addressSpace),
         createMetalFormingMTLogic(addressSpace),
+        createPAEFSLogic(addressSpace),
         createMachineToolEnergyLogic(addressSpace),
       ])
         .then(() => {

@@ -46,6 +46,7 @@
     "./nodesets/Opc.Ua.MetalForming.NodeSet2.xml",
     "./nodesets/Opc.Ua.ECM.NodeSet2.xml",
     "./nodesets/Opc.Ua.Machinery.Energy.NodeSet2.xml",
+    "./nodesets/Opc.Ua.PAEFS.NodeSet2.xml",
 
     "./models/ShowCaseMachineTool.xml",
     "./models/Machinetool-Example.xml",
@@ -60,7 +61,6 @@
     "./models/umati_opc40084-9_sample_instance.xml",
     "./models/umati_opc40084-11_sample_instance.xml",
     "./models/basyskom_woodworking_instance.xml",
-    "./models/paefs.xml",
     "./models/umati_brownfieldMT.xml",
     "./models/LaserSystem-Example.xml",
     "./models/Opc.Ua.Ugg.Instances.Umati.NodeSet2.xml",
@@ -89,7 +89,15 @@
       "http://opcfoundation.org/UA-Profile/Machinery/Server/State",
       "http://opcfoundation.org/UA-Profile/IA/Server/Stacklight",
       "http://opcfoundation.org/UA-Profile/MachineTool/Server/Basic",
-      "http://opcfoundation.org/UA-Profile/MachineTool/Server/Tools"
+      "http://opcfoundation.org/UA-Profile/MachineTool/Server/Tools",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/Basic",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/Advanced",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/Events",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/Methods",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/Statemachine",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/MachineIdentification",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/ComponentIdentification",
+      "http://opcfoundation.org/UA-Profile/PAEFS/Server/FilterSystemIsMachine"
     ]
   }
 }
